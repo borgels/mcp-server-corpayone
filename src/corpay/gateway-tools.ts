@@ -1,5 +1,6 @@
 import { z } from 'zod/v4';
 import type { GatewayQueryValue, GatewayWriteMethod } from './gateway-client.js';
+import { CorpayAnswerError } from './gateway-errors.js';
 import { ACTIVITY, APPROVER, CATEGORY, CHANGED, dataOf, EXPENSE, EXPENSE_IN_LIST, LABEL_LIST, project, removeLinks, TEAM, VENDOR, type Shape } from './gateway-answers.js';
 
 /** What a tool may use of the client: reads, and (for a write tool) changes. */
@@ -26,13 +27,20 @@ export interface GatewayClientView {
  * the caller's approval. Approving releases the bill for payment, so it is
  * the one tool marked `requiresConfirmation`.
  *
+ * One deletion, marked `destructive`: a document Corpay One itself marked as a
+ * duplicate of one already in the account, which is never processed, paid or
+ * synced. It is read first and read again after the delete.
+ *
  * Left out on purpose: payment methods and bank accounts, team members and
  * users, teams, the category list itself (the chart of accounts), label lists,
- * departments and items, webhooks, uploading or deleting expenses, and any
- * deletion. The MCP server's own tools (src/tools/corpay.ts) are unchanged.
+ * departments and items, webhooks, uploading expenses, and deleting any other
+ * expense. A bill waiting for approval may already be approved by some of its
+ * approvers, and nothing documented in the answer says whether it is, so it
+ * is not deleted here. The MCP server's own tools (src/tools/corpay.ts) are
+ * unchanged.
  */
 
-export type GatewayUpstreamMethod = 'GET' | 'POST' | 'PUT' | 'PATCH';
+export type GatewayUpstreamMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
 
 export interface GatewayUpstream {
   readonly method: GatewayUpstreamMethod;
@@ -52,7 +60,8 @@ export interface GatewayTool {
   name: string;
   title: string;
   description: string;
-  riskLevel: 'read' | 'write';
+  /** `destructive` for a deletion: a change that cannot be undone. */
+  riskLevel: 'read' | 'write' | 'destructive';
   /** True for a change a person should confirm outside the chat: approving a bill releases it for payment. */
   requiresConfirmation?: boolean;
   /** The first line of a successful result's text. */
@@ -633,4 +642,42 @@ export const GATEWAY_TOOLS: readonly GatewayTool[] = [
       return changed({ approved: true, expenseId });
     },
   },
+  {
+    name: 'delete_duplicate_expense',
+    title: 'Delete a duplicate document',
+    description:
+      'Delete a document that Corpay One itself marked as a duplicate of one already in the account (state Duplicate). A duplicate is never processed, paid or synced to the accounting system. This cannot be undone. Reads it first and refuses any other state, one with a payment date, one linked to other expenses, and one where Corpay leaves a field out; then reads it again to say whether it is gone.',
+    riskLevel: 'destructive',
+    summary: 'The duplicate document was deleted.',
+    upstream: [get('/v3/expenses/{expenseId}'), get('/v2/expenses/{expenseId}/links'), write('DELETE', '/v2/expenses/{expenseId}')],
+    input: { expenseId: id },
+    async run(client, input, context) {
+      const expenseId = String(input.expenseId);
+      const path = encodeURIComponent(expenseId);
+      const current = await expenseInTeam(client, expenseId, context.teamId);
+      // A field left out is not a no: state and friendlyStatus must both say Duplicate, and paymentDate must be given as null.
+      if (current.state !== 'Duplicate' || current.friendlyStatus !== 'Duplicate') {
+        throw new Error('Refused: only a document Corpay One marked as a duplicate is deleted here. Nothing was deleted.');
+      }
+      if (!Object.hasOwn(current, 'paymentDate') || current.paymentDate !== null) {
+        throw new Error('Refused: the document has a payment date, or Corpay One did not say. Nothing was deleted.');
+      }
+      const linksAnswer = await client.get<unknown>(`/v2/expenses/${path}/links`);
+      const links = isRecord(linksAnswer) && isRecord(linksAnswer.data) ? linksAnswer.data.links : isRecord(linksAnswer) ? linksAnswer.links : undefined;
+      if (!Array.isArray(links)) throw new Error('Refused: the links of the document could not be read. Nothing was deleted.');
+      if (links.length > 0) throw new Error('Refused: the document is linked to other expenses, so it has history. Nothing was deleted.');
+      await client.send('DELETE', `/v2/expenses/${path}`);
+      // Read again: only a document Corpay One no longer finds is reported as deleted.
+      try {
+        await client.get<unknown>(`/v3/expenses/${path}`);
+      } catch (error) {
+        if (error instanceof CorpayAnswerError && error.status === 404) return changed({ deleted: true, expenseId });
+        return { deleted: 'unknown', expenseId, note: DELETE_UNKNOWN };
+      }
+      return { deleted: 'unknown', expenseId, note: DELETE_UNKNOWN };
+    },
+  },
 ];
+
+/** The document could not be read back as gone after the delete; our own fixed note. */
+export const DELETE_UNKNOWN = 'Corpay One accepted the delete, but the document could not be confirmed as gone. Look it up before trying again.';

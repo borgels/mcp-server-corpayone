@@ -381,6 +381,7 @@ export const LABEL_LIST: Shape = { id: 'id', name: 'text', type: 'code', dataTyp
 
 /** What a change answers: what was done, from its own input, typed like any answer. */
 export const CHANGED: Shape = {
+  deleted: 'boolean',
   coded: 'boolean',
   linesSet: 'boolean',
   commented: 'boolean',

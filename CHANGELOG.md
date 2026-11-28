@@ -1,5 +1,16 @@
 # Changelog
 
+## 2.1.0
+
+- New gateway tool `delete_duplicate_expense`, risk level `destructive`
+  (`riskLevel` can now be `destructive`): deletes a document Corpay One marked
+  as a duplicate of one already in the account (`state` and `friendlyStatus`
+  both `Duplicate`, `paymentDate` given as null, an empty links list). A field
+  left out refuses. The document is read again after the delete, and only a
+  404 is reported as `deleted: true`; anything else is `deleted: "unknown"`.
+  No other expense is deleted through the gateway.
+- The gateway client sends `DELETE`, used only by that tool.
+
 ## 2.0.0
 
 Typed answers in the embeddable gateway (`./gateway`). The answers of the

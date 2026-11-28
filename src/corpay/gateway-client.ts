@@ -35,7 +35,7 @@ const MAX_TIMEOUT_MS = 10 * 60 * 1000;
 export const DEFAULT_TIMEOUT_MS = 30_000;
 
 export type GatewayQueryValue = string | number | boolean | null | undefined;
-export type GatewayWriteMethod = 'POST' | 'PUT' | 'PATCH';
+export type GatewayWriteMethod = 'POST' | 'PUT' | 'PATCH' | 'DELETE';
 
 /** Our own guidance per HTTP status. */
 const STATUS_HINTS: Record<number, string> = {
