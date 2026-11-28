@@ -70,13 +70,85 @@ describe('catalog', () => {
     expect(corpayToolCatalog.every(entry => entry.broad === false)).toBe(true);
     expect(corpayToolCatalog.filter(entry => entry.requiresConfirmation).map(entry => entry.name)).toEqual(['approve_expense']);
     for (const entry of corpayToolCatalog) {
-      expect(['read', 'write']).toContain(entry.riskLevel);
+      expect(['read', 'write', 'destructive']).toContain(entry.riskLevel);
       if (entry.name !== 'search_capabilities') expect(entry.upstream.length).toBeGreaterThan(0);
       if (entry.riskLevel === 'read') expect(entry.upstream.every(op => op.method === 'GET')).toBe(true);
     }
     const names = corpayToolCatalog.map(entry => entry.name);
     expect(names).toContain('decline_expense');
-    expect(names.some(name => /payment_method|member|webhook|delete/.test(name))).toBe(false);
+    expect(names.some(name => /payment_method|member|webhook/.test(name))).toBe(false);
+    // The one deletion: a document Corpay One marked as a duplicate.
+    expect(names.filter(name => /delete/.test(name))).toEqual(['delete_duplicate_expense']);
+    expect(corpayToolCatalog.filter(entry => entry.riskLevel === 'destructive').map(entry => entry.name)).toEqual(['delete_duplicate_expense']);
+    const deletion = corpayToolCatalog.find(entry => entry.name === 'delete_duplicate_expense')!;
+    expect(deletion.enabledByDefault).toBe(false);
+    expect(deletion.upstream.filter(op => op.method === 'DELETE')).toEqual([{ method: 'DELETE', path: '/v2/expenses/{expenseId}' }]);
+  });
+});
+
+describe('delete_duplicate_expense', () => {
+  const duplicate = (extra: Record<string, unknown> = {}) => ({
+    data: { id: 'E1', owner: { team: { id: TEAM } }, state: 'Duplicate', friendlyStatus: 'Duplicate', paymentDate: null, ...extra },
+  });
+  const NO_LINKS = { data: { links: [] } };
+
+  it('deletes a duplicate without links, and reports it deleted only when Corpay no longer finds it', async () => {
+    let gone = false;
+    const { impl, calls } = stub({
+      'GET /external/v3/expenses/E1': () => (gone ? json({ title: 'not here' }, 404) : json(duplicate())),
+      'GET /external/v2/expenses/E1/links': NO_LINKS,
+      'DELETE /external/v2/expenses/E1': () => {
+        gone = true;
+        return json({});
+      },
+    });
+    const result = await gateway(impl).callTool('delete_duplicate_expense', { expenseId: 'E1' });
+    expect(result.isError).toBeUndefined();
+    expect(result.structuredContent).toEqual({ deleted: true, expenseId: 'E1' });
+    expect(calls.filter(c => !c.url.includes('/connect/token')).map(c => `${c.method} ${new URL(c.url).pathname}`)).toEqual([
+      'GET /external/v3/expenses/E1',
+      'GET /external/v2/expenses/E1/links',
+      'DELETE /external/v2/expenses/E1',
+      'GET /external/v3/expenses/E1',
+    ]);
+  });
+
+  it('says it is unknown when the document can still be read after the delete', async () => {
+    const { impl } = stub({
+      'GET /external/v3/expenses/E1': duplicate(),
+      'GET /external/v2/expenses/E1/links': NO_LINKS,
+      'DELETE /external/v2/expenses/E1': {},
+    });
+    const result = await gateway(impl).callTool('delete_duplicate_expense', { expenseId: 'E1' });
+    expect((result.structuredContent as { deleted: unknown }).deleted).toBe('unknown');
+  });
+
+  it('refuses anything but a duplicate without payment date or links, and a field left out, and deletes nothing', async () => {
+    const cases: Array<Record<string, unknown>> = [
+      { 'GET /external/v3/expenses/E1': duplicate({ state: 'Awaiting', friendlyStatus: 'Awaiting' }), 'GET /external/v2/expenses/E1/links': NO_LINKS },
+      { 'GET /external/v3/expenses/E1': duplicate({ state: 'Pending' }), 'GET /external/v2/expenses/E1/links': NO_LINKS },
+      { 'GET /external/v3/expenses/E1': duplicate({ friendlyStatus: 'Paid' }), 'GET /external/v2/expenses/E1/links': NO_LINKS },
+      { 'GET /external/v3/expenses/E1': duplicate({ friendlyStatus: undefined }), 'GET /external/v2/expenses/E1/links': NO_LINKS },
+      { 'GET /external/v3/expenses/E1': duplicate({ paymentDate: '2026-11-01T00:00:00Z' }), 'GET /external/v2/expenses/E1/links': NO_LINKS },
+      { 'GET /external/v3/expenses/E1': { data: { id: 'E1', owner: { team: { id: TEAM } }, state: 'Duplicate', friendlyStatus: 'Duplicate' } }, 'GET /external/v2/expenses/E1/links': NO_LINKS },
+      { 'GET /external/v3/expenses/E1': duplicate(), 'GET /external/v2/expenses/E1/links': { data: { links: [{ linkedExpenseId: 'E9' }] } } },
+      { 'GET /external/v3/expenses/E1': duplicate(), 'GET /external/v2/expenses/E1/links': { data: {} } },
+      { 'GET /external/v3/expenses/E1': duplicate() },
+      { 'GET /external/v3/expenses/E1': { data: { id: 'E1', owner: { team: { id: 'team-other' } }, state: 'Duplicate', friendlyStatus: 'Duplicate', paymentDate: null } }, 'GET /external/v2/expenses/E1/links': NO_LINKS },
+    ];
+    for (const routes of cases) {
+      const { impl, calls } = stub({ ...routes, 'DELETE /external/v2/expenses/E1': {} });
+      const result = await gateway(impl).callTool('delete_duplicate_expense', { expenseId: 'E1' });
+      expect(result.isError, JSON.stringify(routes)).toBe(true);
+      expect(calls.some(c => c.method === 'DELETE')).toBe(false);
+    }
+  });
+
+  it('is off when writes are off', async () => {
+    const { impl, calls } = stub({});
+    const result = await gateway(impl, { policy: {} }).callTool('delete_duplicate_expense', { expenseId: 'E1' });
+    expect(result.isError).toBe(true);
+    expect(calls.some(c => c.method === 'DELETE')).toBe(false);
   });
 });
 

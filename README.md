@@ -259,6 +259,16 @@ await gateway.callTool('list_expenses', { state: 'Awaiting' }, { caller: 'user-1
   the bill for payment).
 - Changes run directly when the policy enables writes. There is no
   prepare/commit step in the gateway: the host decides who may change what.
+- One deletion, `delete_duplicate_expense` (risk level `destructive`): a
+  document Corpay One itself marked as a duplicate (`state` and
+  `friendlyStatus` both `Duplicate`, `paymentDate` given as null, no links to
+  other expenses). It is read first, and read again after the delete: only a
+  document Corpay One no longer finds (404) is reported as `deleted: true`;
+  otherwise the answer says `deleted: "unknown"`. Any other expense is not
+  deleted: a bill waiting for approval may already be approved by some of its
+  approvers, and nothing documented in the answer says so. Deleting an
+  expense in Corpay One also deletes it in connected integrations, which is
+  why only duplicates, never processed or synced, are deleted.
 - Answers are typed: each tool passes on only the fields of its answer type
   (`src/corpay/gateway-answers.ts`), each checked for its kind (id, code,
   company or VAT number, text, date, number, true/false). No bank or card

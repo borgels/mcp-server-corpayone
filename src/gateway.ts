@@ -54,6 +54,8 @@ export { WEBHOOK_EVENTS } from './corpay/catalog.js';
  * and records a change before it is sent. Approving an expense is marked
  * `requiresConfirmation` in the catalog, because it releases the bill for
  * payment; whether a person confirms it, and how, is the host's decision.
+ * Deleting a duplicate document (delete_duplicate_expense) is the one tool
+ * with riskLevel `destructive`: it cannot be undone.
  *
  * Every call runs in a call scope of its own (AsyncLocalStorage), so a call
  * made from inside another instance's call never inherits that instance's
@@ -107,7 +109,7 @@ export type GatewayReadonlyJsonValue =
 
 /** One Corpay One API request a tool may make: the method and the path template under /external. */
 export interface GatewayUpstreamOperation {
-  readonly method: 'GET' | 'POST' | 'PUT' | 'PATCH';
+  readonly method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
   readonly path: string;
 }
 
