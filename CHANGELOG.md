@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.1.1
+
+- CI and publish workflows check out the code with `persist-credentials: false`,
+  so the GitHub token is not left in the checkout. No change to the server itself.
+
 ## 2.1.0
 
 - New gateway tool `delete_duplicate_expense`, risk level `destructive`
