@@ -280,8 +280,17 @@ await gateway.callTool('list_expenses', { state: 'Awaiting' }, { caller: 'user-1
   the answer shapes.
 - Errors are fixed texts by HTTP status, with
   `failure: { httpStatus, requestId }`.
-- Secrets must be printable ASCII of at least 16 characters; nothing that
-  leaves an instance holds a piece of one.
+- Secrets must be printable ASCII of at least 16 characters. A result or an
+  error text does not hold a secret: the exact value and its URL- and
+  JSON-encoded forms are replaced by `‹redacted›`, and a result that still
+  holds one is withheld. Only the whole secret is matched there: the
+  system's data is passed on as it came, and a text that only shares some
+  characters with a secret is ordinary data. The tool list, audit records and
+  construction errors hold no piece of 6 characters of a secret; pieces are
+  looked for only there, never in what goes back to the caller
+  (`SecretRedactor.forRecords`). The Basic credentials (base64 of the client
+  id and secret) are added with `addDerived`, so they are only ever matched
+  whole.
 
 ## Attachments
 

@@ -1,5 +1,20 @@
 # Changelog
 
+## 2.1.2
+
+- Redaction of gateway answers: only whole secrets and their encoded forms
+  (as they are, URL-encoded, JSON-escaped) are removed from what goes back to
+  the caller: results, their data and error texts. The system's data is
+  otherwise passed on as it came, a number is left out only when its string
+  form holds a whole secret, and a result is withheld only when it still
+  holds a whole secret. Pieces of a secret are redacted only in audit records,
+  construction errors and the check of an issued token against the gateway's
+  own fixed texts (`SecretRedactor.forRecords`).
+- `SecretRedactor.addDerived`: the Basic credentials (base64 of the client id
+  and secret) are matched whole only.
+- When one secret contains another, the longer one is replaced first.
+- New `test/gateway-whole-secret.test.ts`.
+
 ## 2.1.1
 
 - CI and publish workflows check out the code with `persist-credentials: false`,

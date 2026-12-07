@@ -1,6 +1,6 @@
 {
   "name": "mcp-server-corpayone",
-  "version": "2.1.1",
+  "version": "2.1.2",
   "description": "Policy-aware MCP server for the Corpay One API (read-first, write-gated).",
   "type": "module",
   "main": "./dist/transports/stdio.js",

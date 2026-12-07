@@ -119,7 +119,8 @@ export class CorpayGatewayClient {
     this.refreshToken = options.refreshToken;
     this.origins = CORPAY_ORIGINS[options.environment];
     this.redactor = options.redactor;
-    this.redactor.addSecret(this.clientSecret).addSecret(this.refreshToken).addSecret(basicCredentials(this.clientId, this.clientSecret));
+    // The Basic credentials begin with the public client id, so they are matched whole only (addDerived).
+    this.redactor.addSecret(this.clientSecret).addSecret(this.refreshToken).addDerived(basicCredentials(this.clientId, this.clientSecret));
     this.fetchImpl = options.fetchImpl ?? fetch;
     this.onRefreshToken = options.onRefreshToken;
     this.exposed = options.exposed;
@@ -169,7 +170,8 @@ export class CorpayGatewayClient {
    */
   private admitIssued(token: string): void {
     // Checked on its own first: a token that collides is never registered, so no output is withheld over it either.
-    const alone = new SecretRedactor().addSecret(token);
+    // These are our own fixed texts (the fallbacks and the tool list), so they are checked by piece (forRecords).
+    const alone = new SecretRedactor().addSecret(token).forRecords;
     if (leaksSecret(fixedOutputs(), alone) || (this.exposed !== undefined && leaksSecret(this.exposed, alone))) {
       this.stopped = true;
       throw new Error(UNSAFE_TOKEN);

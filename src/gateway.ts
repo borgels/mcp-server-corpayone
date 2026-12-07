@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod/v4';
 import { fixedOutputs, withheldResult } from './fallbacks.js';
-import { SecretRedactor } from './gateway-redactor.js';
+import { SecretRedactor, type Redactor } from './gateway-redactor.js';
 import { admitsKey, KEY_REFUSED, leaksSecret, maskedText, sealedError } from './key-admission.js';
 import { redactDeep, redactText } from './redaction.js';
 import { removeLinks } from './corpay/gateway-answers.js';
@@ -236,8 +236,11 @@ function requiredSecret(options: Partial<CorpayGatewayOptions>, name: 'clientSec
   return value.trim();
 }
 
-/** A caller id from the host: redacted before it is cut short, so no part of a secret survives. */
-function contextValue(value: unknown, redactor: SecretRedactor): string | undefined {
+/**
+ * A caller id from the host: redacted before it is cut short, so no part of a secret survives. It is only written to
+ * an audit record (as a pseudonym) and never goes back to the caller, so it is redacted by piece (forRecords).
+ */
+function contextValue(value: unknown, redactor: Redactor): string | undefined {
   return typeof value === 'string' && value.trim() !== '' ? redactor.redact(value.trim()).slice(0, 200) : undefined;
 }
 
@@ -253,6 +256,9 @@ export function createCorpayGateway(options: CorpayGatewayOptions) {
     return typeof value === 'string' && value !== '' ? [value, value.trim()] : [];
   });
   const guard = new SecretRedactor();
+  // Our own fixed texts, the tool list and a construction error are checked by piece (forRecords): none of them holds
+  // text from a caller or from the system. The instance itself gets the redactor, which matches whole secrets only.
+  const checks = guard.forRecords;
   try {
     for (const form of secrets) guard.addSecret(form);
     const clientSecret = requiredSecret(raw, 'clientSecret', secrets);
@@ -270,19 +276,20 @@ export function createCorpayGateway(options: CorpayGatewayOptions) {
     if (environment !== 'production' && environment !== 'staging') {
       throw new GatewayConfigError('options.environment must be "production" or "staging".');
     }
-    guard.addSecret(basicCredentials(clientId, clientSecret));
+    // The Basic credentials begin with the public client id, so they are matched whole only (addDerived).
+    guard.addDerived(basicCredentials(clientId, clientSecret));
     // The fixed outputs of the sink check (src/fallbacks.ts) must hold no piece of a secret.
-    if (leaksSecret(fixedOutputs(), guard)) throw new GatewayConfigError(refusedText('options', secrets));
+    if (leaksSecret(fixedOutputs(), checks)) throw new GatewayConfigError(refusedText('options', secrets));
     const gateway = buildCorpayGateway(raw, { clientId, clientSecret, refreshToken, teamId, environment }, guard);
     // The tool list leaves the gateway as it is: a secret that shares a piece with it is refused.
-    if (leaksSecret(gateway.tools, guard)) throw new GatewayConfigError(refusedText('options', secrets));
+    if (leaksSecret(gateway.tools, checks)) throw new GatewayConfigError(refusedText('options', secrets));
     return gateway;
   } catch (error) {
-    let message = guard.redact(error instanceof Error ? error.message : String(error));
-    if (leaksSecret(message, guard)) message = refusedText('options', secrets);
+    let message = checks.redact(error instanceof Error ? error.message : String(error));
+    if (leaksSecret(message, checks)) message = refusedText('options', secrets);
     // A fresh error in final form (src/key-admission.ts, sealedError), then the sink check on the finished object.
     const final = sealedError(new GatewayConfigError(message), ...secrets);
-    if (leaksSecret(final, guard)) throw sealedError(new GatewayConfigError(refusedText('options', secrets)), ...secrets);
+    if (leaksSecret(final, checks)) throw sealedError(new GatewayConfigError(refusedText('options', secrets)), ...secrets);
     throw final;
   }
 }
@@ -326,7 +333,7 @@ function buildCorpayGateway(options: Partial<CorpayGatewayOptions>, credentials:
         {
           policy,
           redactor,
-          caller: contextValue(context?.caller, redactor),
+          caller: contextValue(context?.caller, redactor.forRecords),
           // Our own id for the call: the host's request id is its text, and is not written to the audit.
           requestId: randomUUID(),
           offeredTools: offeredNames,
@@ -337,7 +344,10 @@ function buildCorpayGateway(options: Partial<CorpayGatewayOptions>, credentials:
             // answer is scrubbed as data and its text built again from it, so both say the same and JSON escapes are never
             // read as text.
             const final = finalResult(result, redactor);
-            // The sink check, as the very last step: a result that holds a piece of a secret anywhere is withheld whole.
+            // Only a whole secret (as it is, URL-encoded or JSON-escaped) is matched here, never a piece of one: the
+            // system's data is passed on as it came, and a text that only shares some characters with a secret is
+            // ordinary data. Pieces are redacted in audit records only (SecretRedactor.forRecords).
+            // The sink check, as the very last step: a result that still holds a whole secret anywhere is withheld whole.
             return leaksSecret(final, redactor) ? withheldResult() : final;
           }),
       );
@@ -439,7 +449,7 @@ function jsonResult(text: string, structuredContent: unknown): GatewayToolResult
 }
 
 /** A result as it leaves: an answer's data scrubbed and redacted, its text built from that; an error's text scrubbed. */
-function finalResult(result: GatewayToolResult, redactor: SecretRedactor | undefined): GatewayToolResult {
+function finalResult(result: GatewayToolResult, redactor: Redactor | undefined): GatewayToolResult {
   if (!result.isError && result.structuredContent !== undefined) {
     const first = result.content[0]?.text ?? '';
     const summary = first.includes('\n\n') ? first.slice(0, first.indexOf('\n\n')) : first;
