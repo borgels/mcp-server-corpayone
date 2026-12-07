@@ -4,12 +4,16 @@
  * Two layers: credential-shaped text (an Authorization header, a Bearer or
  * Basic value, a JSON Web Token, `token=`/`apiKey:`-style assignments) is
  * masked wherever it appears, so a credential the upstream echoes that is not
- * the instance's own never leaves; and the instance's own token (exact value,
- * encoded forms and any piece of FRAGMENT_LENGTH characters) is replaced by
- * the instance's redactor. The MCP server's own error redaction lives in
+ * the instance's own never leaves; and the instance's own secrets (the exact
+ * values and their URL- and JSON-encoded forms) are replaced by the
+ * instance's redactor. In a result or an error text only a whole secret is
+ * matched: the system's data is passed on as it came, and a text that only
+ * shares some characters with a secret is ordinary data. Audit records pass
+ * the redactor's `forRecords` view, which also takes every piece of
+ * FRAGMENT_LENGTH characters. The MCP server's own error redaction lives in
  * src/errors.ts and is unchanged.
  */
-import { REDACTION_MARKER, type SecretRedactor } from './gateway-redactor.js';
+import { REDACTION_MARKER, type Redactor } from './gateway-redactor.js';
 
 /** Values nested deeper than this are replaced, never passed on. */
 export const MAX_REDACT_DEPTH = 64;
@@ -73,7 +77,7 @@ export function isCredentialField(name: string): boolean {
  * One text as a gateway may return it: credential-shaped text masked, then the instance's own secrets, then the
  * patterns again (they take the marker as part of a value), until nothing changes.
  */
-export function redactText(value: string, redactor: SecretRedactor | undefined): string {
+export function redactText(value: string, redactor: Redactor | undefined): string {
   let result = redactCredentialPatterns(value);
   if (!redactor) return result;
   for (let round = 0; round < 4; round += 1) {
@@ -91,7 +95,7 @@ export function redactText(value: string, redactor: SecretRedactor | undefined):
  * would be redacted replaced by the string "‹redacted›". Anything nested
  * deeper than MAX_REDACT_DEPTH is replaced.
  */
-export function redactDeep(value: unknown, redactor: SecretRedactor | undefined, depth = 0): unknown {
+export function redactDeep(value: unknown, redactor: Redactor | undefined, depth = 0): unknown {
   if (depth > MAX_REDACT_DEPTH) {
     return '[nested too deep]';
   }

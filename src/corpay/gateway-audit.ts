@@ -55,8 +55,9 @@ export async function writeGatewayAuditEvent(event: GatewayAuditEvent): Promise<
     reason: event.reason,
     error: event.error === undefined ? undefined : auditErrorCode(event.error),
   };
-  // Redacted twice (the second pass covers what the first inserted), then copied through JSON: plain data.
-  const redactor = currentRedactor();
+  // Redacted twice (the second pass covers what the first inserted), then copied through JSON: plain data. A record
+  // never goes back to the caller, so here every piece of a secret is redacted too (forRecords).
+  const redactor = currentRedactor()?.forRecords;
   const safe = JSON.parse(JSON.stringify(redactDeep(redactDeep(record, redactor), redactor))) as Record<string, unknown>;
   // The sink check (src/key-admission.ts), on the record in its final form.
   await sink(redactor !== undefined && leaksSecret(safe, redactor) ? withheldAuditRecord() : safe);

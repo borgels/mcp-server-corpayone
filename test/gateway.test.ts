@@ -1,6 +1,6 @@
 // The embeddable gateway (src/gateway.ts): host credentials only, one team per instance, a renewed refresh token
-// handed back before anything else is sent, direct changes under the host's policy, and nothing that leaves an
-// instance holds a piece of a secret.
+// handed back before anything else is sent, direct changes under the host's policy, and no result that leaves an
+// instance holds a secret (test/gateway-whole-secret.test.ts).
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { corpayToolCatalog, createCorpayGateway, type CorpayGatewayOptions } from '../src/gateway.js';
 import { visibleTexts } from '../src/key-admission.js';
@@ -373,12 +373,12 @@ describe('calls', () => {
     expect(result.failure).toEqual({ httpStatus: 404, requestId: 'a3f1c2de-4b5a-4c6d-8e9f-abcdefabcdef' });
   });
 
-  it('withholds an answer that echoes a secret', async () => {
-    const { impl } = stub({ 'GET /external/v1/teams/team-own': { data: { name: `Firma ${SECRET}`, note: REFRESH.slice(3, 15) } } });
+  it('removes a secret an answer echoes whole, and passes on text that only shares some characters with one', async () => {
+    const { impl } = stub({ 'GET /external/v1/teams/team-own': { data: { name: `Firma ${SECRET} ${REFRESH.slice(3, 15)}`, note: REFRESH } } });
     const result = await gateway(impl).callTool('get_company', {});
-    for (const secret of [SECRET, REFRESH]) {
-      for (let i = 0; i + 6 <= secret.length; i += 1) expect(JSON.stringify(result)).not.toContain(secret.slice(i, i + 6));
-    }
+    expect(result.isError).toBeUndefined();
+    expect(result.structuredContent).toMatchObject({ name: `Firma ‹redacted› ${REFRESH.slice(3, 15)}` });
+    for (const secret of [SECRET, REFRESH]) expect(JSON.stringify(result)).not.toContain(secret);
   });
 
   it('searches only the tools the instance offers', async () => {
@@ -700,13 +700,24 @@ describe('typed answers: the edges, third round', () => {
   });
 
   it('leaves out a number that redaction would turn into text, so every field keeps its type', async () => {
-    const secret = `${fake('withdigits', 12)}124000${fake('rest', 10)}`;
-    const { impl } = stub({ 'GET /external/v3/expenses/E1': { data: { ...OWN_EXPENSE.data, amount: 1240000, number: 7 } } });
+    // A secret made of digits only, so a number's string form can hold it whole.
+    const secret = '4839201746385920';
+    const { impl } = stub({ 'GET /external/v3/expenses/E1': { data: { ...OWN_EXPENSE.data, amount: 4839201746385920, number: 7 } } });
     const result = await gateway(impl, { clientSecret: secret }).callTool('get_expense', { expenseId: 'E1' });
     const content = result.structuredContent as Record<string, unknown>;
     expect(content.amount).toBeUndefined();
     expect(content.number).toBe(7);
-    expect(JSON.stringify(result)).not.toContain('124000');
+    expect(JSON.stringify(result)).not.toContain(secret);
+  });
+
+  it('keeps a number that only shares some digits with a secret: it is ordinary data', async () => {
+    const secret = `${fake('withdigits', 12)}124000${fake('rest', 10)}`;
+    const { impl } = stub({ 'GET /external/v3/expenses/E1': { data: { ...OWN_EXPENSE.data, amount: 1240000, number: 7 } } });
+    const result = await gateway(impl, { clientSecret: secret }).callTool('get_expense', { expenseId: 'E1' });
+    const content = result.structuredContent as Record<string, unknown>;
+    expect(result.isError).toBeUndefined();
+    expect(content.amount).toBe(1240000);
+    expect(content.number).toBe(7);
   });
 });
 
