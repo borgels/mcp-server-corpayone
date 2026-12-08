@@ -47,7 +47,7 @@ export interface Capability {
  * an invented path fails closed instead of reaching Corpay.
  *
  * Corpay declares its OAuth scopes globally rather than per operation, so no
- * scope is recorded per endpoint here; see the README for the grant to request.
+ * scope is recorded per endpoint here; see docs/configuration.md for the grant to request.
  */
 export const ENDPOINT_OPERATIONS: EndpointOperation[] = [
   op('GET', '/v1/payments/methods', 'Get/list cards (payment methods).', 'read', undefined, 'payments.all'),
