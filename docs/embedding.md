@@ -1,0 +1,64 @@
+# Embedding
+
+## Embedding (`./gateway`)
+
+`mcp-server-corpayone/gateway` is for hosts that serve several companies from
+one process and do their own per-user authorization. One instance per
+company (Corpay One team):
+
+```ts
+import { createCorpayGateway, corpayToolCatalog } from 'mcp-server-corpayone/gateway';
+
+const gateway = createCorpayGateway({
+  clientId, clientSecret,        // the host's app at app.corpayone.com/developers
+  refreshToken, teamId,          // from the company's consent
+  onRefreshToken: token => save(token),
+  policy: { enableWrites: true },
+});
+await gateway.callTool('list_expenses', { state: 'Awaiting' }, { caller: 'user-1' });
+```
+
+- Reads no `CORPAYONE_*` variable; the addresses are fixed (production by
+  default, `environment: 'staging'` for Corpay's test service).
+- The team is a hard boundary; an expense addressed by id is refused unless it
+  belongs to the team.
+- A renewed refresh token is handed to `onRefreshToken` before anything else is
+  sent. Without `onRefreshToken`, or when it fails, the instance stops and
+  sends nothing more: a token the host has not kept would be lost.
+- `corpayToolCatalog` lists every tool with its risk level, the requests it may
+  make and `requiresConfirmation` (only `approve_expense`: approving releases
+  the bill for payment).
+- Changes run directly when the policy enables writes. There is no
+  prepare/commit step in the gateway: the host decides who may change what.
+- One deletion, `delete_duplicate_expense` (risk level `destructive`): a
+  document Corpay One itself marked as a duplicate (`state` and
+  `friendlyStatus` both `Duplicate`, `paymentDate` given as null, no links to
+  other expenses). It is read first, and read again after the delete: only a
+  document Corpay One no longer finds (404) is reported as `deleted: true`;
+  otherwise the answer says `deleted: "unknown"`. Any other expense is not
+  deleted: a bill waiting for approval may already be approved by some of its
+  approvers, and nothing documented in the answer says so. Deleting an
+  expense in Corpay One also deletes it in connected integrations, which is
+  why only duplicates, never processed or synced, are deleted.
+- Answers are typed: each tool passes on only the fields of its answer type
+  (`src/corpay/gateway-answers.ts`), each checked for its kind (id, code,
+  company or VAT number, text, date, number, true/false). No bank or card
+  field is in any list, and no link is passed on: attachment and website
+  fields are not listed, and a link in any text, also in an error, is
+  replaced by `[link removed]`. Text is also scrubbed of bank and card
+  numbers, as an extra guard. A change answers with what was done, from its
+  own input and typed, never Corpay One's body. See the CHANGELOG (2.0.0) for
+  the answer shapes.
+- Errors are fixed texts by HTTP status, with
+  `failure: { httpStatus, requestId }`.
+- Secrets must be printable ASCII of at least 16 characters. A result or an
+  error text does not hold a secret: the exact value and its URL- and
+  JSON-encoded forms are replaced by `‹redacted›`, and a result that still
+  holds one is withheld. Only the whole secret is matched there: the
+  system's data is passed on as it came, and a text that only shares some
+  characters with a secret is ordinary data. The tool list, audit records and
+  construction errors hold no piece of 6 characters of a secret; pieces are
+  looked for only there, never in what goes back to the caller
+  (`SecretRedactor.forRecords`). The Basic credentials (base64 of the client
+  id and secret) are added with `addDerived`, so they are only ever matched
+  whole.
