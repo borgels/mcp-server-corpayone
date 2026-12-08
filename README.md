@@ -66,7 +66,10 @@ npm run auth:grant
 Claude Code:
 
 ```bash
-claude mcp add corpayone   --env CORPAYONE_CLIENT_ID=<client id> --env CORPAYONE_CLIENT_SECRET=<client secret>   --env CORPAYONE_REFRESH_TOKEN=<refresh token> --env CORPAYONE_ENV=production   -- node /path/to/mcp-server-corpayone/dist/transports/stdio.js
+claude mcp add corpayone \
+  --env CORPAYONE_CLIENT_ID=<client id> --env CORPAYONE_CLIENT_SECRET=<client secret> \
+  --env CORPAYONE_REFRESH_TOKEN=<refresh token> --env CORPAYONE_ENV=production \
+  -- node /path/to/mcp-server-corpayone/dist/transports/stdio.js
 ```
 
 Add `CORPAYONE_ENABLE_WRITES=true` for coding and `CORPAYONE_ENABLE_APPROVALS=true` for approvals. Amounts are in minor units (`930000` is 9,300.00 DKK). The grant, the team boundary, the write policy, Docker and HTTP are in [docs/configuration.md](docs/configuration.md).
