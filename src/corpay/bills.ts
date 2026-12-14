@@ -133,6 +133,11 @@ const LONG_NUMBER = /\d(?:[\s.()/+-]*\d){7,}/;
 const MAIL = /[^\s@]+@[^\s@]+\.[^\s@]+/;
 /** A part after a comma, semicolon or line break that holds a digit: an address or a number added to the name. */
 const ADDED_PART = /[,;\n\r][^,;\n\r]*\d/;
+/**
+ * An address in a name without a comma: a street word followed by a house number ("Eksempelvej 12"), or a postal code
+ * followed by a town ("2100 København").
+ */
+const ADDRESS = /\p{L}(?:vej|vejen|gade|gaden|allé|alle|stræde|torv|plads|boulevard|road|street|straße|strasse|gatan|vägen|veien|gata)\.?\s*\d|\b\d{4,5}\s+\p{Lu}\p{Ll}/iu;
 /** Every kind of dash and minus, read as a hyphen. */
 const DASHES = /[\p{Pd}\u2212]/gu;
 
@@ -143,8 +148,8 @@ function plain(value: string): string {
 
 /**
  * The vendor of a bill: its Corpay id and name, or null for either. A sole trader may be a vendor under their own name,
- * so a name that also holds a long number (a CPR or phone number), an e-mail address or an added part with a digit
- * (an address) is left out (null), and so is an id with a long number in it (unless it is a GUID). The name of a
+ * so a name that also holds a long number (a CPR or phone number), an e-mail address or an address (also an added
+ * part with a digit) is left out (null), and so is an id with a long number in it (unless it is a GUID). The name of a
  * company as such is kept.
  */
 function vendorOf(bill: Record<string, unknown>): { id: string | null; name: string | null } {
@@ -152,7 +157,7 @@ function vendorOf(bill: Record<string, unknown>): { id: string | null; name: str
   const rawId = typeof vendor.id === 'string' ? plain(vendor.id) : '';
   const id = ID.test(rawId) && (GUID.test(rawId) || !LONG_NUMBER.test(rawId)) ? rawId : null;
   const rawName = typeof vendor.name === 'string' ? plain(vendor.name) : '';
-  const name = rawName && !LONG_NUMBER.test(rawName) && !MAIL.test(rawName) && !ADDED_PART.test(rawName) ? rawName : null;
+  const name = rawName && !LONG_NUMBER.test(rawName) && !MAIL.test(rawName) && !ADDED_PART.test(rawName) && !ADDRESS.test(rawName) ? rawName : null;
   return { id, name };
 }
 

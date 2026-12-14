@@ -136,6 +136,8 @@ describe('bills_due (pure)', () => {
         bill('P4', { amount: 100_00, vendor: { id: '12345678-1234-1234-1234-123456789012', name: 'Firma 2 ApS' } }),
         bill('P5', { amount: 90_00, vendor: { id: '010190-1234', name: 'Firma 010190\u20131234' } }),
         bill('P6', { amount: 80_00, vendor: { id: 'V-P6', name: 'Firma ApS, Eksempelvej 12, 2100 København' } }),
+        bill('P7', { amount: 70_00, vendor: { id: 'V-P7', name: 'Firma ApS Eksempelvej 12 2100 København' } }),
+        bill('P8', { amount: 60_00, vendor: { id: 'V-P8', name: 'Firma ApS 2100 København Ø' } }),
       ],
       base,
     );
@@ -146,6 +148,8 @@ describe('bills_due (pure)', () => {
       { supplierId: '12345678-1234-1234-1234-123456789012', name: 'Firma 2 ApS', remainder: 100, dueDate: '2026-12-16' },
       { supplierId: null, name: null, remainder: 90, dueDate: '2026-12-16' },
       { supplierId: 'V-P6', name: null, remainder: 80, dueDate: '2026-12-16' },
+      { supplierId: 'V-P7', name: null, remainder: 70, dueDate: '2026-12-16' },
+      { supplierId: 'V-P8', name: null, remainder: 60, dueDate: '2026-12-16' },
     ]);
     expect(fits(result).valid).toBe(true);
   });
