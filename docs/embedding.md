@@ -49,6 +49,12 @@ await gateway.callTool('list_expenses', { state: 'Awaiting' }, { caller: 'user-1
   numbers, as an extra guard. A change answers with what was done, from its
   own input and typed, never Corpay One's body. See the CHANGELOG (2.0.0) for
   the answer shapes.
+- `bills_due` answers in a fixed form, declared as `outputSchema` on the
+  tool: the unpaid bills (`Bill` or `FuelBill` in state `Awaiting`, `Pending`,
+  `Booked` or `Paused`) falling due in a span of at most 31 days, summed per
+  day in the company currency (main unit), with the largest bills and their
+  vendor. A bill in another currency is counted in `notInBaseCurrency`;
+  `complete` is false when there were more pages than one call reads.
 - Errors are fixed texts by HTTP status, with
   `failure: { httpStatus, requestId }`.
 - Secrets must be printable ASCII of at least 16 characters. A result or an

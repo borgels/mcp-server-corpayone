@@ -1,5 +1,29 @@
 # Changelog
 
+## 2.2.0
+
+- New gateway tool `bills_due` (read only, a fixed form): which bills fall due
+  from `fromDate` (default today in Denmark) to `toDate` (default the Sunday
+  that ends that week, at most 31 days). Counted are the unpaid bills (type
+  `Bill` or `FuelBill`) in state `Awaiting` (waiting for approval), `Pending`
+  (approved, not yet paid), `Booked` (planned for payment) or `Paused`
+  (payment paused). Paid, cancelled, refunded and duplicate documents, and
+  documents Corpay One is still reading (`Initialized`), are not; nor are
+  receipts, credit notes and reimbursements. The answer has the sum and the
+  number of bills for every day of the span, the totals (amount, bills,
+  vendors) and the largest bills (`limit`, default 10, at most 50) with the
+  vendor's Corpay id and name, the amount and the due date. Amounts are in the
+  company currency in its main unit (kroner, not øre), each bill rounded to
+  whole hundredths before it is summed; a bill in another currency is counted in `notInBaseCurrency` and
+  left out of the sums. `complete` is false when a state had more than ten
+  pages of 100. Nothing else of a bill leaves: no lines, coding, attachments,
+  payment method or bank details, and a vendor name that holds a long number
+  (a CPR or phone number), an e-mail address or an address is null, and so
+  is a vendor id with a long number in it.
+- A gateway tool can declare `outputSchema` (in `corpayGatewayTools` and
+  `corpayToolCatalog`); `bills_due` is the first. Its answer is
+  `structuredContent` in that form, and the text block carries the same JSON.
+
 ## 2.1.2
 
 - Redaction of gateway answers: only whole secrets and their encoded forms
