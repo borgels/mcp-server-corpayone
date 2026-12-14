@@ -18,7 +18,8 @@
   left out of the sums. `complete` is false when a state had more than ten
   pages of 100. Nothing else of a bill leaves: no lines, coding, attachments,
   payment method or bank details, and a vendor name that holds a long number
-  (a CPR or phone number) or an e-mail address is null.
+  (a CPR or phone number), an e-mail address or an address is null, and so
+  is a vendor id with a long number in it.
 - A gateway tool can declare `outputSchema` (in `corpayGatewayTools` and
   `corpayToolCatalog`); `bills_due` is the first. Its answer is
   `structuredContent` in that form, and the text block carries the same JSON.

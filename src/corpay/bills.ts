@@ -131,18 +131,28 @@ const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const LONG_NUMBER = /\d(?:[\s.()/+-]*\d){7,}/;
 /** An e-mail address. */
 const MAIL = /[^\s@]+@[^\s@]+\.[^\s@]+/;
+/** A part after a comma, semicolon or line break that holds a digit: an address or a number added to the name. */
+const ADDED_PART = /[,;\n\r][^,;\n\r]*\d/;
+/** Every kind of dash and minus, read as a hyphen. */
+const DASHES = /[\p{Pd}\u2212]/gu;
+
+/** A text as it reads: compatibility forms as their plain ones, every dash a hyphen. */
+function plain(value: string): string {
+  return value.normalize('NFKC').replace(DASHES, '-').trim();
+}
 
 /**
  * The vendor of a bill: its Corpay id and name, or null for either. A sole trader may be a vendor under their own name,
- * so a name that also holds a long number (a CPR or phone number) or an e-mail address is left out (null), and so is an
- * id with a long number in it (unless it is a GUID). The name of a company as such is kept.
+ * so a name that also holds a long number (a CPR or phone number), an e-mail address or an added part with a digit
+ * (an address) is left out (null), and so is an id with a long number in it (unless it is a GUID). The name of a
+ * company as such is kept.
  */
 function vendorOf(bill: Record<string, unknown>): { id: string | null; name: string | null } {
   const vendor = asObject(bill.vendor);
-  const rawId = typeof vendor.id === 'string' ? vendor.id.trim() : '';
-  const id = ID.test(rawId) && (GUID.test(rawId) || !/\d{8}/.test(rawId)) ? rawId : null;
-  const rawName = typeof vendor.name === 'string' ? vendor.name.normalize('NFKC').trim() : '';
-  const name = rawName && !LONG_NUMBER.test(rawName) && !MAIL.test(rawName) ? rawName : null;
+  const rawId = typeof vendor.id === 'string' ? plain(vendor.id) : '';
+  const id = ID.test(rawId) && (GUID.test(rawId) || !LONG_NUMBER.test(rawId)) ? rawId : null;
+  const rawName = typeof vendor.name === 'string' ? plain(vendor.name) : '';
+  const name = rawName && !LONG_NUMBER.test(rawName) && !MAIL.test(rawName) && !ADDED_PART.test(rawName) ? rawName : null;
   return { id, name };
 }
 
