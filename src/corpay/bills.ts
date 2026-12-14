@@ -134,10 +134,10 @@ const MAIL = /[^\s@]+@[^\s@]+\.[^\s@]+/;
 /** A part after a comma, semicolon or line break that holds a digit: an address or a number added to the name. */
 const ADDED_PART = /[,;\n\r][^,;\n\r]*\d/;
 /**
- * An address in a name without a comma: a street word followed by a house number ("Eksempelvej 12"), or a postal code
+ * An address in a name without a comma: a street word, alone or ending a word, followed by a house number ("Eksempelvej 12", "Nørre Allé 12"), or a postal code
  * followed by a town ("2100 København").
  */
-const ADDRESS = /\p{L}(?:vej|vejen|gade|gaden|allé|alle|stræde|torv|plads|boulevard|road|street|straße|strasse|gatan|vägen|veien|gata)\.?\s*\d|\b\d{4,5}\s+\p{Lu}\p{Ll}/iu;
+const ADDRESS = /(?:^|\p{L}|\s)(?:vej|vejen|gade|gaden|allé|alle|stræde|torv|plads|boulevard|road|street|straße|strasse|gatan|vägen|veien|gata)\.?\s*\d|\b\d{4,5}\s+\p{Lu}\p{Ll}/iu;
 /** Every kind of dash and minus, read as a hyphen. */
 const DASHES = /[\p{Pd}\u2212]/gu;
 
