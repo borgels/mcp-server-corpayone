@@ -37,6 +37,11 @@ Uses `corpay_prepare_expense_amount_lines`.
 
 Uses `corpay_get_expense_activities`.
 
+**"Which bills fall due this week?"**
+> 7 bills for 38,450.00 DKK, most on Friday. The largest, from Nordic Office Supply (21,400.00 DKK), falls due on 18 December.
+
+Uses `corpay_bills_due` (in the embeddable gateway).
+
 ## What it covers
 
 | Area | What the assistant can do |

@@ -78,6 +78,11 @@ export interface GatewayToolDefinition {
   riskLevel: GatewayRiskLevel;
   enabledByDefault: boolean;
   inputSchema: GatewayJsonObject;
+  /**
+   * The fixed form of the tool's answer (MCP outputSchema), as JSON Schema with an object root, on a tool whose answer
+   * the server composes itself (bills_due). A successful call returns its data as `structuredContent` in this form.
+   */
+  outputSchema?: GatewayJsonObject;
 }
 
 /**
@@ -121,6 +126,8 @@ export interface GatewayToolCatalogEntry {
   readonly riskLevel: GatewayRiskLevel;
   readonly enabledByDefault: boolean;
   readonly inputSchema: { readonly [key: string]: GatewayReadonlyJsonValue };
+  /** The fixed form of the tool's answer, when it has one (see GatewayToolDefinition.outputSchema). */
+  readonly outputSchema?: { readonly [key: string]: GatewayReadonlyJsonValue };
   /** Every Corpay One request the tool may make. Empty for a tool that does not call Corpay One. */
   readonly upstream: readonly GatewayUpstreamOperation[];
   /** True when the tool can read more than its name says. No Corpay One gateway tool is broad. */
@@ -197,6 +204,7 @@ function definition(tool: GatewayTool): GatewayToolDefinition {
     riskLevel: tool.riskLevel,
     enabledByDefault: tool.riskLevel === 'read',
     inputSchema: toJsonSchema(SCHEMAS.get(`${TOOL_PREFIX}${tool.name}`)!),
+    ...(tool.outputSchema ? { outputSchema: structuredClone(tool.outputSchema) as GatewayJsonObject } : {}),
   };
 }
 
