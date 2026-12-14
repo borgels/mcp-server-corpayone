@@ -127,6 +127,40 @@ describe('bills_due (pure)', () => {
     expect(fits(result).valid).toBe(true);
   });
 
+  it('leaves out a vendor name or id that holds a number about a person or an e-mail address', () => {
+    const result = billsDue(
+      [
+        bill('P1', { amount: 400_00, vendor: { id: 'V-P1', name: 'Jens Jensen 010190-1234' } }),
+        bill('P2', { amount: 300_00, vendor: { id: 'V-P2', name: 'Hanne Hansen, tlf. +45 12 34 56 78' } }),
+        bill('P3', { amount: 200_00, vendor: { id: '0101901234', name: 'Ole Olsen ole@example.com' } }),
+        bill('P4', { amount: 100_00, vendor: { id: '12345678-1234-1234-1234-123456789012', name: 'Firma 2 ApS' } }),
+      ],
+      base,
+    );
+    expect(result.bills).toEqual([
+      { supplierId: 'V-P1', name: null, remainder: 400, dueDate: '2026-12-16' },
+      { supplierId: 'V-P2', name: null, remainder: 300, dueDate: '2026-12-16' },
+      { supplierId: null, name: null, remainder: 200, dueDate: '2026-12-16' },
+      { supplierId: '12345678-1234-1234-1234-123456789012', name: 'Firma 2 ApS', remainder: 100, dueDate: '2026-12-16' },
+    ]);
+    expect(fits(result).valid).toBe(true);
+  });
+
+  it('rounds each bill to whole hundredths, so days, bills and total agree in a currency with three decimals', () => {
+    const result = billsDue(
+      [
+        bill('W1', { currency: 'KWD', amount: 5, dueDate: '2026-12-15T00:00:00' }),
+        bill('W2', { currency: 'KWD', amount: 5, dueDate: '2026-12-16T00:00:00' }),
+      ],
+      { ...base, baseCurrency: 'KWD' },
+    );
+    const days = result.byDay.reduce((sum, day) => sum + Math.round(day.remainder * 100), 0);
+    const bills = result.bills.reduce((sum, row) => sum + Math.round(row.remainder * 100), 0);
+    expect(Math.round(result.totals.remainder * 100)).toBe(days);
+    expect(bills).toBe(days);
+    expect(result.totals.remainder).toBe(0.02);
+  });
+
   it('answers an empty span with zero days', () => {
     const result = billsDue([], { ...base, complete: false });
     expect(result.totals).toEqual({ remainder: 0, billCount: 0, supplierCount: 0 });

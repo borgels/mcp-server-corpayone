@@ -107,20 +107,42 @@ export function minorDigits(currency: string): number {
   }
 }
 
-/** Minor units as a number in the main unit with at most two decimals (12400.5 = 12.400,50). */
-function fromMinor(minor: number, digits: number): number {
-  if (minor === 0) return 0;
-  return Number((minor / 10 ** digits).toFixed(Math.min(digits, 2)));
+/**
+ * A bill's amount (in the currency's minor units) as whole hundredths of the main unit, rounded once per bill, so the
+ * days, the bills and the total all add up to the same (a currency with three decimals is rounded per bill, not per sum).
+ */
+function toCents(minor: number, digits: number): number {
+  return digits === 2 ? minor : Math.round(minor * 10 ** (2 - digits));
+}
+
+/** Whole hundredths as a number in the main unit with at most two decimals (1240050 = 12.400,50). */
+function fromCents(cents: number): number {
+  if (cents === 0) return 0;
+  return Number((cents / 100).toFixed(2));
 }
 
 function asObject(value: unknown): Record<string, unknown> {
   return value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
 }
 
+/** A GUID, whose hex parts may hold digits in a row without being a number about a person. */
+const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/** Eight or more digits, also grouped with spaces, dots, dashes, slashes or brackets: a phone, CPR or account number. */
+const LONG_NUMBER = /\d(?:[\s.()/+-]*\d){7,}/;
+/** An e-mail address. */
+const MAIL = /[^\s@]+@[^\s@]+\.[^\s@]+/;
+
+/**
+ * The vendor of a bill: its Corpay id and name, or null for either. A sole trader may be a vendor under their own name,
+ * so a name that also holds a long number (a CPR or phone number) or an e-mail address is left out (null), and so is an
+ * id with a long number in it (unless it is a GUID). The name of a company as such is kept.
+ */
 function vendorOf(bill: Record<string, unknown>): { id: string | null; name: string | null } {
   const vendor = asObject(bill.vendor);
-  const id = typeof vendor.id === 'string' && ID.test(vendor.id.trim()) && !/\d{13}/.test(vendor.id) ? vendor.id.trim() : null;
-  const name = typeof vendor.name === 'string' && vendor.name.trim() ? vendor.name.trim() : null;
+  const rawId = typeof vendor.id === 'string' ? vendor.id.trim() : '';
+  const id = ID.test(rawId) && (GUID.test(rawId) || !/\d{8}/.test(rawId)) ? rawId : null;
+  const rawName = typeof vendor.name === 'string' ? vendor.name.normalize('NFKC').trim() : '';
+  const name = rawName && !LONG_NUMBER.test(rawName) && !MAIL.test(rawName) ? rawName : null;
   return { id, name };
 }
 
@@ -141,8 +163,8 @@ export function billsDue(
   options: { today: string; fromDate: string; toDate: string; baseCurrency: string | null; teamId: string; complete: boolean; limit: number },
 ): BillsDue {
   const days = daysBetween(options.fromDate, options.toDate) + 1;
-  const byDay = Array.from({ length: days }, (_, i) => ({ date: addDays(options.fromDate, i), minor: 0, count: 0 }));
-  const rows: { supplierId: string | null; name: string | null; minor: number; dueDate: string; number: number }[] = [];
+  const byDay = Array.from({ length: days }, (_, i) => ({ date: addDays(options.fromDate, i), cents: 0, count: 0 }));
+  const rows: { supplierId: string | null; name: string | null; cents: number; dueDate: string; number: number }[] = [];
   const suppliers = new Set<string>();
   const seen = new Set<string>();
   const digits = options.baseCurrency === null ? 2 : minorDigits(options.baseCurrency);
@@ -166,14 +188,15 @@ export function billsDue(
       continue;
     }
     if (amount <= 0) continue;
+    const cents = toCents(amount, digits);
     const day = byDay[daysBetween(options.fromDate, dueDate)]!;
-    day.minor += amount;
+    day.cents += cents;
     day.count += 1;
     const vendor = vendorOf(bill);
     suppliers.add(vendor.id ?? 'none');
-    rows.push({ supplierId: vendor.id, name: vendor.name, minor: amount, dueDate, number: typeof bill.number === 'number' ? bill.number : 0 });
+    rows.push({ supplierId: vendor.id, name: vendor.name, cents, dueDate, number: typeof bill.number === 'number' ? bill.number : 0 });
   }
-  rows.sort((a, b) => b.minor - a.minor || a.dueDate.localeCompare(b.dueDate) || a.number - b.number);
+  rows.sort((a, b) => b.cents - a.cents || a.dueDate.localeCompare(b.dueDate) || a.number - b.number);
   return {
     currency: options.baseCurrency,
     asOf: options.today,
@@ -182,15 +205,15 @@ export function billsDue(
     complete: options.complete,
     notInBaseCurrency,
     totals: {
-      remainder: fromMinor(byDay.reduce((sum, day) => sum + day.minor, 0), digits),
+      remainder: fromCents(byDay.reduce((sum, day) => sum + day.cents, 0)),
       billCount: rows.length,
       supplierCount: suppliers.size,
     },
-    byDay: byDay.map(day => ({ date: day.date, remainder: fromMinor(day.minor, digits), billCount: day.count })),
+    byDay: byDay.map(day => ({ date: day.date, remainder: fromCents(day.cents), billCount: day.count })),
     bills: rows.slice(0, options.limit).map(row => ({
       supplierId: row.supplierId,
       name: row.name,
-      remainder: fromMinor(row.minor, digits),
+      remainder: fromCents(row.cents),
       dueDate: row.dueDate,
     })),
   };
