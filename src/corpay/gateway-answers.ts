@@ -388,6 +388,7 @@ export const CHANGED: Shape = {
   declined: 'boolean',
   approved: 'boolean',
   linked: 'boolean',
+  attached: 'boolean',
   expenseId: 'id',
   categoryId: 'id',
   labelIds: ['id'],
@@ -396,6 +397,7 @@ export const CHANGED: Shape = {
   vendorId: 'id',
   externalId: 'text',
   source: 'text',
+  sizeBytes: 'number',
 };
 
 /** A vendor: name, company number, address and its link to the accounting system. No website, no bank details. */

@@ -45,6 +45,11 @@ expense is team-checked first, only `https://attachments.corpayone.com` is
 fetched, no credentials are sent to it, redirects are refused, and a call
 returns at most 15 MB and 10 pages.
 
+In the embedded gateway (`./gateway`) the file never goes into an answer:
+`get_expense_attachment` gives the host's short-lived link instead, and
+`add_expense_attachment` puts one more file on an expense. See
+[embedding.md](embedding.md).
+
 ## Webhooks
 
 `validateWebhookSignature` (exported from `./gateway`) verifies the

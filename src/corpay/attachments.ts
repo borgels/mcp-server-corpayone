@@ -13,6 +13,8 @@
  * but it is still checked rather than trusted.
  */
 
+import { safeContentType } from '../attachments.js';
+
 export interface ExpenseAttachment {
   id: string;
   url: string;
@@ -21,7 +23,7 @@ export interface ExpenseAttachment {
   parentId?: string;
 }
 
-const ATTACHMENT_HOSTS = new Set(['attachments.corpayone.com', 'attachments.staging.corpayone.com']);
+export const ATTACHMENT_HOSTS: ReadonlySet<string> = new Set(['attachments.corpayone.com', 'attachments.staging.corpayone.com']);
 
 /** Largest single file returned, in bytes. Base64 adds a third on top. */
 export const MAX_ATTACHMENT_BYTES = 15 * 1024 * 1024;
@@ -112,9 +114,8 @@ export function attachmentFileName(attachment: ExpenseAttachment): string {
 
 /** Media type from the response, falling back to the file extension. */
 export function attachmentMimeType(attachment: ExpenseAttachment, contentType?: string): string {
-  if (contentType && contentType !== 'application/octet-stream' && contentType !== 'binary/octet-stream') {
-    return contentType;
-  }
+  const given = safeContentType(contentType);
+  if (given !== 'application/octet-stream' && given !== 'binary/octet-stream') return given;
   const ext = attachmentFileName(attachment).split('.').pop()?.toLowerCase() ?? '';
   return EXTENSION_TYPES[ext] ?? 'application/octet-stream';
 }
