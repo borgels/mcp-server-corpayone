@@ -1,7 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { fixedOutputs } from '../fallbacks.js';
 import { SecretRedactor } from '../gateway-redactor.js';
+import { safeContentType } from '../attachments.js';
 import { leaksSecret } from '../key-admission.js';
+import { assertAttachmentUrl } from './attachments.js';
 import { CorpayAnswerError, requestIdFrom } from './gateway-errors.js';
 
 /**
@@ -33,6 +35,21 @@ const TOKEN_PATH = '/connect/token';
 const MAX_RESPONSE_BYTES = 10 * 1024 * 1024;
 const MAX_TIMEOUT_MS = 10 * 60 * 1000;
 export const DEFAULT_TIMEOUT_MS = 30_000;
+
+/**
+ * An attachment file opened from Corpay One's file store: the bytes as they arrive (never buffered here), the type the
+ * store gives (type/subtype only) and the size it declares, when it declares one.
+ */
+export interface OpenedAttachment {
+  body: ReadableStream<Uint8Array>;
+  contentType: string;
+  sizeBytes?: number;
+}
+
+/** The stream of an attachment stopped: our own fixed texts, never a cause or a byte of the file. */
+export const ATTACHMENT_STOPPED = 'The attachment could not be read to the end from Corpay One.';
+export const ATTACHMENT_WITHHELD = "The attachment was stopped: its content matches this instance's credentials.";
+const attachmentTooLarge = (maxBytes: number) => `The attachment is larger than the limit of ${maxBytes} bytes.`;
 
 export type GatewayQueryValue = string | number | boolean | null | undefined;
 export type GatewayWriteMethod = 'POST' | 'PUT' | 'PATCH' | 'DELETE';
@@ -136,6 +153,52 @@ export class CorpayGatewayClient {
 
   send<T>(method: GatewayWriteMethod, path: string, body?: unknown, contentType = 'application/json'): Promise<T> {
     return this.request<T>(method, path, undefined, body, contentType);
+  }
+
+  /**
+   * Open an attachment file from the signed link Corpay One gave in an expense (`attachments[].url`). Only https on
+   * Corpay One's attachment hosts is fetched (assertAttachmentUrl), no credentials are sent there (the link is signed
+   * by Corpay One itself), redirects are never followed, and a file larger than `maxBytes` is refused, by its declared
+   * size before anything is read and by counting as it streams. The stream errors with a fixed text of ours when the
+   * store stops sending or the bytes hold one of this instance's secrets. Nothing is kept.
+   */
+  async openAttachment(url: string, maxBytes: number): Promise<OpenedAttachment> {
+    if (this.stopped) throw new Error(STOPPED);
+    assertAttachmentUrl(url);
+    let response: Response;
+    try {
+      response = await this.fetchImpl(url, { method: 'GET', headers: { Accept: '*/*' }, redirect: 'manual', signal: AbortSignal.timeout(this.timeoutMs) });
+    } catch (error) {
+      throw this.transportError('GET', error);
+    }
+    if (response.type === 'opaqueredirect' || (response.status >= 300 && response.status < 400)) {
+      await discard(response);
+      throw new CorpayAnswerError(
+        `Corpay One's file store responded with a redirect (HTTP ${response.status}); redirects are not followed.`,
+        response.status,
+        requestIdFrom(response.headers),
+      );
+    }
+    if (!response.ok) {
+      await discard(response);
+      throw new CorpayAnswerError(
+        `Corpay One's file store answered HTTP ${response.status} for the attachment. Its link may have expired: try again.`,
+        response.status,
+        requestIdFrom(response.headers),
+      );
+    }
+    const declared = wholeNumber(response.headers.get('content-length'));
+    const sizeBytes = declared === undefined ? undefined : Number(declared);
+    if (sizeBytes !== undefined && sizeBytes > maxBytes) {
+      await discard(response);
+      throw new Error(attachmentTooLarge(maxBytes));
+    }
+    const body = response.body ?? new ReadableStream<Uint8Array>({ start: controller => controller.close() });
+    return {
+      body: guardedStream(body, maxBytes, this.redactor),
+      contentType: safeContentType(response.headers.get('content-type')),
+      ...(sizeBytes === undefined ? {} : { sizeBytes }),
+    };
   }
 
   /** A valid access token: renewed with the refresh token when needed, one renewal at a time. */
@@ -321,6 +384,50 @@ const STOPPED = 'Nothing more is sent to Corpay One from this instance: a renewe
 /** The Basic credentials made from the app's id and secret; a secret itself. */
 export function basicCredentials(clientId: string, clientSecret: string): string {
   return Buffer.from(`${clientId}:${clientSecret}`).toString('base64');
+}
+
+/** Characters of the end of one piece kept to look for a secret that is split between two pieces. */
+const SPLIT_SECRET_TAIL = 16_384;
+
+/**
+ * The bytes of `source` as they arrive, counted against `maxBytes` and looked through for a whole secret of the
+ * instance (as Latin-1 text, with the end of the piece before, so a secret split between two pieces is found too).
+ * On either, or when the source fails, the stream errors with our own fixed text and the source is cancelled.
+ * Cancelling the stream cancels the source, so the request to the store is closed.
+ */
+function guardedStream(source: ReadableStream<Uint8Array>, maxBytes: number, redactor: SecretRedactor): ReadableStream<Uint8Array> {
+  const reader = source.getReader();
+  let total = 0;
+  let tail = '';
+  const stop = async (controller: ReadableStreamDefaultController<Uint8Array>, message: string) => {
+    await reader.cancel().catch(() => undefined);
+    controller.error(new Error(message));
+  };
+  return new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      let next: Awaited<ReturnType<typeof reader.read>>;
+      try {
+        next = await reader.read();
+      } catch {
+        controller.error(new Error(ATTACHMENT_STOPPED));
+        return;
+      }
+      if (next.done) {
+        controller.close();
+        return;
+      }
+      const chunk = next.value;
+      total += chunk.byteLength;
+      if (total > maxBytes) return stop(controller, attachmentTooLarge(maxBytes));
+      const text = tail + Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength).toString('latin1');
+      if (redactor.matches(text)) return stop(controller, ATTACHMENT_WITHHELD);
+      tail = text.slice(-SPLIT_SECRET_TAIL);
+      controller.enqueue(chunk);
+    },
+    async cancel(reason) {
+      await reader.cancel(reason).catch(() => undefined);
+    },
+  });
 }
 
 async function discard(response: Response): Promise<void> {

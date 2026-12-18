@@ -1,5 +1,29 @@
+import { Buffer } from 'node:buffer';
 import { z } from 'zod/v4';
-import type { GatewayQueryValue, GatewayWriteMethod } from './gateway-client.js';
+import {
+  decodeFileInput,
+  FILE_LINKS_UNAVAILABLE,
+  fileReference,
+  inlineImage,
+  MAX_INLINE_IMAGE_BYTES,
+  readStreamUpTo,
+  safeContentType,
+  withImages,
+  type FileLinkResult,
+  type FileReference,
+  type FileType,
+  type InlineImage,
+} from '../attachments.js';
+import {
+  attachmentFileName,
+  attachmentMimeType,
+  extractAttachments,
+  MAX_ATTACHMENT_BYTES,
+  renderedPages,
+  selectAttachment,
+  type ExpenseAttachment,
+} from './attachments.js';
+import type { GatewayQueryValue, GatewayWriteMethod, OpenedAttachment } from './gateway-client.js';
 import { CorpayAnswerError } from './gateway-errors.js';
 import { BILL_TYPES, BILLS_DEFAULT_LIMIT, BILLS_MAX_DAYS, BILLS_MAX_LIMIT, BILLS_PAGE_SIZE, BILLS_PAGES_PER_STATE, billsArgs, billsDue, billsDueOutput, dateInDenmark, UNPAID_STATES } from './bills.js';
 import { ACTIVITY, APPROVER, CATEGORY, CHANGED, dataOf, EXPENSE, EXPENSE_IN_LIST, LABEL_LIST, project, removeLinks, TEAM, VENDOR, type Shape } from './gateway-answers.js';
@@ -8,6 +32,8 @@ import { ACTIVITY, APPROVER, CATEGORY, CHANGED, dataOf, EXPENSE, EXPENSE_IN_LIST
 export interface GatewayClientView {
   get<T>(path: string, query?: Record<string, GatewayQueryValue>): Promise<T>;
   send<T>(method: GatewayWriteMethod, path: string, body?: unknown, contentType?: string): Promise<T>;
+  /** Open an attachment file from the signed link in an expense (a read: Corpay One's file store, no credentials). */
+  openAttachment(url: string, maxBytes: number): Promise<OpenedAttachment>;
 }
 
 /**
@@ -23,8 +49,14 @@ export interface GatewayClientView {
  * activity log and approvers, the coding vocabulary and vendors, and the
  * unpaid bills falling due in a span (bills_due, a fixed form).
  *
+ * Attachments: get_expense_attachment gives the file behind an expense as the
+ * embedding host's short-lived link (its `fileLinks` hook, given the ids only),
+ * never the bytes and never Corpay One's own signed link; the host streams the
+ * file through the gateway's openFile. add_expense_attachment puts one more
+ * file on an expense and changes nothing else on it.
+ *
  * Changes: coding an expense (category and labels), splitting it into coded
- * amount lines, a comment on an expense, a new vendor and a vendor's link to
+ * amount lines, a comment on an expense, a file on an expense, a new vendor and a vendor's link to
  * the accounting system, and approving or declining an expense that awaits
  * the caller's approval. Approving releases the bill for payment, so it is
  * the one tool marked `requiresConfirmation`.
@@ -35,7 +67,8 @@ export interface GatewayClientView {
  *
  * Left out on purpose: payment methods and bank accounts, team members and
  * users, teams, the category list itself (the chart of accounts), label lists,
- * departments and items, webhooks, uploading expenses, and deleting any other
+ * departments and items, webhooks, uploading new expenses, replacing the main
+ * file of an expense, and deleting any other
  * expense. A bill waiting for approval may already be approved by some of its
  * approvers, and nothing documented in the answer says whether it is, so it
  * is not deleted here. The MCP server's own tools (src/tools/corpay.ts) are
@@ -55,6 +88,28 @@ export interface ToolContext {
   readonly teamId: string;
   /** The tools the instance offers, for search_capabilities. */
   readonly offered: readonly GatewayTool[];
+  /** The host's file links for this call's tool, checked by the gateway; absent when the host gives none. */
+  readonly fileLinks?: ToolFileLinks;
+}
+
+/** A link for a file: the gateway adds the tool's name and checks the ids, the name and the type before the host sees them. */
+export type ToolFileLinks = (file: { ids: Record<string, string>; fileName: string; contentType: string; sizeBytes?: number }) => Promise<FileLinkResult>;
+
+/** A tool that puts a file into Corpay One: the input fields of the file, its largest size and the accepted types. */
+export interface ToolFileMark {
+  readonly field: string;
+  readonly nameField?: string;
+  readonly typeField?: string;
+  readonly maxBytes: number;
+  readonly types: readonly FileType[];
+}
+
+/** A file opened for the gateway's openFile: the bytes as they arrive, and the name, type and size to give it. */
+export interface OpenedToolFile {
+  body: ReadableStream<Uint8Array>;
+  fileName: string;
+  contentType: string;
+  sizeBytes?: number;
 }
 
 export interface GatewayTool {
@@ -73,7 +128,11 @@ export interface GatewayTool {
   input: z.ZodRawShape;
   /** The fixed form of a successful answer (MCP outputSchema), on a tool whose answer the server composes itself. */
   outputSchema?: { readonly [key: string]: unknown };
+  /** On a tool that puts a file into Corpay One only (see ToolFileMark). */
+  file?: ToolFileMark;
   run(client: GatewayClientView, input: Record<string, unknown>, context: ToolContext): Promise<unknown>;
+  /** On a tool that shows a file only: open the file a link was made for, with the ids the tool gave to fileLinks. */
+  openFile?(client: GatewayClientView, input: Record<string, unknown>, context: ToolContext): Promise<OpenedToolFile>;
 }
 
 /** Thrown when a resource addressed by id is not the instance's team's, or its team cannot be read. */
@@ -297,6 +356,91 @@ async function expenseInTeam(client: GatewayClientView, expenseId: string, teamI
 
 const teamPath = (teamId: string) => `/v1/teams/${encodeURIComponent(teamId)}`;
 
+// ----------------------------------------------------------- attachments
+
+/** Where the host's file reference travels next to an answer's data (a symbol: JSON never carries it). */
+const FILE_REFERENCE = Symbol.for('mcp-server-corpayone.fileReference');
+
+/**
+ * The data with the host's file reference next to it. The gateway removes every link and file name from an answer, so
+ * the reference is set aside before that and put back afterwards, as `file` (src/gateway.ts).
+ */
+function withFileReference<T extends object>(data: T, reference: FileReference): T {
+  Object.defineProperty(data, FILE_REFERENCE, { value: { ...reference }, enumerable: false });
+  return data;
+}
+
+/** The file reference next to an answer's data, or undefined when it has none. */
+export function fileReferenceOf(data: unknown): FileReference | undefined {
+  if (!data || typeof data !== 'object') return undefined;
+  const reference = (data as Record<symbol, unknown>)[FILE_REFERENCE];
+  return reference && typeof reference === 'object' ? (reference as FileReference) : undefined;
+}
+
+/** The largest file add_expense_attachment takes, in bytes: its base64 stays well inside what a host takes in one call. */
+export const ADD_ATTACHMENT_MAX_BYTES = 10 * 1024 * 1024;
+/** The types Corpay One takes as an attachment that the shared check can read (Corpay One also takes BMP, which it cannot). */
+export const ADD_ATTACHMENT_TYPES: readonly FileType[] = ['pdf', 'jpeg', 'png', 'tiff', 'xml'];
+const ADD_ATTACHMENT_MAX_BASE64 = Math.ceil(ADD_ATTACHMENT_MAX_BYTES / 3) * 4;
+
+/** A file name Corpay One gives in its link that can be passed on: plain characters and a known file extension. */
+const PLAIN_FILE_NAME = /^[A-Za-z0-9_-][A-Za-z0-9._-]{0,99}\.(?:pdf|jpe?g|png|gif|webp|heic|tiff?|xml|bmp)$/i;
+/** The download name when Corpay One's cannot be used: fixed, never built from a value. */
+export const FALLBACK_ATTACHMENT_NAME = 'expense-attachment';
+const EXTENSION_OF: Readonly<Record<string, string>> = {
+  'application/pdf': 'pdf',
+  'image/jpeg': 'jpg',
+  'image/png': 'png',
+  'image/gif': 'gif',
+  'image/webp': 'webp',
+  'image/heic': 'heic',
+  'image/tiff': 'tif',
+  'application/xml': 'xml',
+};
+
+/** An attachment's name and type, from its link, made safe. Never its link. */
+function attachmentMetadata(attachment: ExpenseAttachment): { fileName: string; contentType: string } {
+  const contentType = safeContentType(attachmentMimeType(attachment));
+  const given = attachmentFileName(attachment);
+  const extension = EXTENSION_OF[contentType];
+  const fallback = extension ? `${FALLBACK_ATTACHMENT_NAME}.${extension}` : FALLBACK_ATTACHMENT_NAME;
+  return { fileName: PLAIN_FILE_NAME.test(given) && !/www\./i.test(given) ? given : fallback, contentType };
+}
+
+/** The attachments of an expense, by id only: what is the original, which original a page belongs to, and when. */
+const ATTACHMENT_IN_LIST: Shape = { id: 'id', isOriginal: 'boolean', pageOf: 'id', created: 'date' };
+
+/**
+ * A small image to show next to the link: the attachment itself when it is a JPEG or PNG, or else the first page
+ * Corpay One rendered of it. Only when it is at most MAX_INLINE_IMAGE_BYTES; a failure here never fails the answer.
+ */
+async function smallImage(client: GatewayClientView, attachments: ExpenseAttachment[], selected: ExpenseAttachment): Promise<InlineImage | undefined> {
+  const isImage = /^image\/(jpeg|png)$/.test(safeContentType(attachmentMimeType(selected)));
+  const candidate = isImage ? selected : renderedPages(attachments, selected)[0];
+  if (!candidate) return undefined;
+  try {
+    const opened = await client.openAttachment(candidate.url, MAX_INLINE_IMAGE_BYTES);
+    const bytes = await readStreamUpTo(opened.body, MAX_INLINE_IMAGE_BYTES);
+    return bytes ? inlineImage(bytes) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The attachment of an expense of the team, by id (or the original without one), with the expense's other files. */
+async function attachmentInTeam(
+  client: GatewayClientView,
+  expenseId: string,
+  teamId: string,
+  attachmentId: string | undefined,
+): Promise<{ selected: ExpenseAttachment; attachments: ExpenseAttachment[] }> {
+  const expense = await expenseInTeam(client, expenseId, teamId);
+  const attachments = extractAttachments({ data: expense });
+  const selected = selectAttachment(attachments, attachmentId);
+  if (!/^[A-Za-z0-9_-]{1,100}$/.test(selected.id)) throw new Error('The attachment has an id that cannot be linked to; nothing was opened.');
+  return { selected, attachments };
+}
+
 function words(text: string): string[] {
   return text.toLowerCase().split(/[^a-z0-9]+/).filter(word => word.length >= 3);
 }
@@ -435,6 +579,42 @@ export const GATEWAY_TOOLS: readonly GatewayTool[] = [
       await expenseInTeam(client, expenseId, context.teamId);
       const answer = await client.get<unknown>(`/v2/expenses/${encodeURIComponent(expenseId)}/approvers`);
       return { approvers: typed(listIn(answer, 'approvers'), [APPROVER]) };
+    },
+  },
+  {
+    name: 'get_expense_attachment',
+    title: 'Get an attachment of an expense',
+    description:
+      'The file behind an expense, such as the invoice or the receipt, as a short-lived link the person can open (file.url, until file.expiresAt). Without attachmentId the original upload is used; the ids of all files of the expense are in the answer. A small JPEG or PNG, or the first page Corpay One rendered of a PDF when it is small enough, is also shown as an image. The file itself is never in the answer.',
+    riskLevel: 'read',
+    summary: 'A link to the attachment of the expense.',
+    upstream: [get('/v3/expenses/{expenseId}')],
+    input: { expenseId: id, attachmentId: id.optional().describe('One of the ids in get_expense (attachments). Default the original upload.') },
+    async run(client, input, context) {
+      // Refused before anything is sent when the host gives no links.
+      const links = context.fileLinks;
+      if (!links) throw new Error(FILE_LINKS_UNAVAILABLE);
+      const expenseId = String(input.expenseId);
+      const { selected, attachments } = await attachmentInTeam(client, expenseId, context.teamId, input.attachmentId as string | undefined);
+      const metadata = attachmentMetadata(selected);
+      const link = await links({ ids: { expenseId, attachmentId: selected.id }, ...metadata });
+      const reference = fileReference(metadata, link);
+      const image = await smallImage(client, attachments, selected);
+      const listed = typed(
+        attachments.map(a => ({ id: a.id, isOriginal: a.isOriginal, pageOf: a.parentId, created: a.created })),
+        [ATTACHMENT_IN_LIST],
+      );
+      return withImages(withFileReference({ expenseId, attachmentId: selected.id, attachments: listed }, reference), image ? [image] : []);
+    },
+    async openFile(client, input, context) {
+      const expenseId = String(input.expenseId);
+      if (typeof input.attachmentId !== 'string') throw new Error('Invalid input for openFile: the attachment id the link was made for is required.');
+      const { selected } = await attachmentInTeam(client, expenseId, context.teamId, input.attachmentId);
+      const metadata = attachmentMetadata(selected);
+      const opened = await client.openAttachment(selected.url, MAX_ATTACHMENT_BYTES);
+      // The type from the name when it names a known one, else the store's.
+      const contentType = metadata.contentType === 'application/octet-stream' ? opened.contentType : metadata.contentType;
+      return { body: opened.body, fileName: metadata.fileName, contentType, ...(opened.sizeBytes === undefined ? {} : { sizeBytes: opened.sizeBytes }) };
     },
   },
   {
@@ -609,6 +789,42 @@ export const GATEWAY_TOOLS: readonly GatewayTool[] = [
       await expenseInTeam(client, expenseId, context.teamId);
       await client.send('POST', `/v2/expenses/${encodeURIComponent(expenseId)}/activities`, { body: input.comment, type: 'Text' });
       return changed({ commented: true, expenseId });
+    },
+  },
+  {
+    name: 'add_expense_attachment',
+    title: 'Add a file to an expense',
+    description:
+      `Put one more file (PDF, JPEG, PNG, TIFF or XML, at most ${ADD_ATTACHMENT_MAX_BYTES / 1024 / 1024} MB) on an expense, such as a delivery note or a missing receipt page. The file is given as standard base64 in contentBase64, with its name. The main file of the expense is kept, and nothing else on the expense changes: not the vendor, the amounts, the coding or the approval.`,
+    riskLevel: 'write',
+    summary: 'The file was added to the expense.',
+    upstream: [get('/v3/expenses/{expenseId}'), write('POST', '/v2/expenses/{expenseId}/attachments')],
+    input: {
+      expenseId: id,
+      fileName: shortText(200).describe('The name of the file, such as faktura.pdf.'),
+      contentBase64: z.string().min(1).max(ADD_ATTACHMENT_MAX_BASE64).describe('The file as standard base64, without a data: prefix.'),
+      contentType: z.string().trim().max(100).optional().describe('The MIME type, when known; it must match the file.'),
+    },
+    file: { field: 'contentBase64', nameField: 'fileName', typeField: 'contentType', maxBytes: ADD_ATTACHMENT_MAX_BYTES, types: ADD_ATTACHMENT_TYPES },
+    async run(client, input, context) {
+      // The file is checked before anything is sent: strict base64, the size, and the type from its first bytes.
+      const file = decodeFileInput(
+        { fileName: String(input.fileName), contentBase64: String(input.contentBase64), ...(input.contentType === undefined ? {} : { contentType: String(input.contentType) }) },
+        { maxBytes: ADD_ATTACHMENT_MAX_BYTES, types: ADD_ATTACHMENT_TYPES },
+      );
+      if (!file.ok) throw new Error(file.message);
+      const expenseId = String(input.expenseId);
+      await expenseInTeam(client, expenseId, context.teamId);
+      // One more file only: the main file is never replaced and no combined file is made, so Corpay One reads nothing
+      // of the expense again.
+      await client.send('POST', `/v2/expenses/${encodeURIComponent(expenseId)}/attachments`, {
+        attachments: [{ bytes: Buffer.from(file.bytes.buffer, file.bytes.byteOffset, file.bytes.byteLength).toString('base64'), name: file.fileName }],
+        receive: 'API',
+        replaceMainAttachment: false,
+        generateUnifiedAttachment: false,
+        generateUnifiedAttachmentWithoutMain: false,
+      });
+      return changed({ attached: true, expenseId, sizeBytes: file.sizeBytes });
     },
   },
   {

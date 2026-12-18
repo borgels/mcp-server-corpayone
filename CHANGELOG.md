@@ -1,5 +1,38 @@
 # Changelog
 
+## 2.3.0
+
+- New gateway tool `get_expense_attachment` (read): the file behind an
+  expense as the embedding host's short-lived link. The gateway calls the new
+  `fileLinks` option with the tool's name, the ids (`expenseId`,
+  `attachmentId`) and the file's name and type, and answers with
+  `file: { fileName, contentType, url, expiresAt }` and the ids of all files
+  of the expense. The bytes are never in the answer, and Corpay One's own
+  signed link never leaves the instance. A small JPEG or PNG (at most 100 KB),
+  or the first page Corpay One rendered of a PDF when it is that small, is
+  also in the result's `shown` as an image. Without `fileLinks` the tool is
+  refused before anything is sent.
+- New `gateway.openFile(tool, ids, context?)`: when the host's link is
+  opened, the file is streamed from Corpay One's file store (only https on
+  its attachment hosts, no credentials, no redirects, at most 15 MB), checked
+  and audited as a call of the tool, with the expense read again and its team
+  checked. The stream stops with a fixed text when the store stops sending,
+  the file is too large or it holds a secret of the instance.
+- New gateway tool `add_expense_attachment` (write): puts one more file (PDF,
+  JPEG, PNG, TIFF or XML, at most 10 MB, as base64) on an expense of the
+  team. The main file is kept and no combined file is made, so nothing else
+  on the expense changes: not the vendor, the amounts, the coding or the
+  approval. Its catalog entry has a `file` mark (`field`, `nameField`,
+  `typeField`, `maxBytes`, `types`), so a host can fill the file itself.
+- The shared attachment helper from the server template (`src/attachments.ts`,
+  with its test): strict base64, the size from its length, the type from the
+  first bytes, safe names and content types. Exported from `./gateway`:
+  `decodeFileInput`, `sniffFileType`, `safeContentType`, `FILE_TYPES` and the
+  file link types. The standalone server's attachment test moved to
+  `test/expense-attachment.test.ts`.
+- The standalone `corpay_get_expense_attachment` is unchanged, except that the
+  file store's content type is reduced to `type/subtype`.
+
 ## 2.2.0
 
 - New gateway tool `bills_due` (read only, a fixed form): which bills fall due

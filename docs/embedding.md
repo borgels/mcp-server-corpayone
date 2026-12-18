@@ -43,12 +43,33 @@ await gateway.callTool('list_expenses', { state: 'Awaiting' }, { caller: 'user-1
 - Answers are typed: each tool passes on only the fields of its answer type
   (`src/corpay/gateway-answers.ts`), each checked for its kind (id, code,
   company or VAT number, text, date, number, true/false). No bank or card
-  field is in any list, and no link is passed on: attachment and website
+  field is in any list, and no link is passed on but the host's own link to a
+  file (`get_expense_attachment`): attachment and website
   fields are not listed, and a link in any text, also in an error, is
   replaced by `[link removed]`. Text is also scrubbed of bank and card
   numbers, as an extra guard. A change answers with what was done, from its
   own input and typed, never Corpay One's body. See the CHANGELOG (2.0.0) for
   the answer shapes.
+- Attachments. `get_expense_attachment` answers with a link from the host,
+  never the file: pass `fileLinks` to `createCorpayGateway`, and the tool
+  calls it with `{ tool, ids: { expenseId, attachmentId }, fileName,
+  contentType }` and answers with `file: { fileName, contentType, url,
+  expiresAt }`. Without the hook the tool is refused. Corpay One's own signed
+  link never leaves the instance. When the link is opened,
+  `gateway.openFile('get_expense_attachment', ids, context)` returns
+  `{ ok: true, body, fileName, contentType, sizeBytes? }` (a stream from
+  Corpay One's file store, checked and audited as a call of the tool) or
+  `{ ok: false, result }`. A JPEG or PNG of at most 100 KB (the file, or the
+  first page Corpay One rendered of a PDF) is also in the result's `shown`
+  as an image. Serve an opened file as a download
+  (`Content-Disposition: attachment`, `X-Content-Type-Options: nosniff`) and
+  cancel `body` when it is not read to the end.
+- `add_expense_attachment` puts one more file on an expense. Its catalog
+  entry has `file: { field: 'contentBase64', nameField: 'fileName',
+  typeField: 'contentType', maxBytes, types }`; the file is checked with
+  `decodeFileInput` (strict base64, size, type from the first bytes) before
+  anything is sent. The main file is never replaced. No file, base64 or file
+  name is written to an audit record.
 - `bills_due` answers in a fixed form, declared as `outputSchema` on the
   tool: the unpaid bills (`Bill` or `FuelBill` in state `Awaiting`, `Pending`,
   `Booked` or `Paused`) falling due in a span of at most 31 days, summed per
