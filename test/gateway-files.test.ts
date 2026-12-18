@@ -4,7 +4,14 @@
 import { Buffer } from 'node:buffer';
 import { describe, expect, it } from 'vitest';
 import { ATTACHMENT_WITHHELD } from '../src/corpay/gateway-client.js';
-import { corpayToolCatalog, createCorpayGateway, FILE_LINKS_UNAVAILABLE, type CorpayGatewayOptions, type FileLinkRequest } from '../src/gateway.js';
+import {
+  corpayToolCatalog,
+  createCorpayGateway,
+  FILE_LINKS_UNAVAILABLE,
+  type CorpayGatewayOptions,
+  type FileLinkRequest,
+  type GatewayJsonObject,
+} from '../src/gateway.js';
 
 /** A made-up value that looks like a token, built when the test runs so no secret-like text stands in the source. */
 const fake = (seed: string, length = 32): string =>
@@ -270,7 +277,7 @@ describe('add_expense_attachment', () => {
   });
 
   it('refuses a file that is not of an accepted type, a type that does not match, or bad base64, before anything is sent', async () => {
-    const cases = [
+    const cases: GatewayJsonObject[] = [
       { fileName: 'x.txt', contentBase64: Buffer.from('plain text').toString('base64') },
       { fileName: 'x.gif', contentBase64: Buffer.from('GIF89a....').toString('base64') },
       { fileName: 'x.pdf', contentBase64: base64, contentType: 'image/png' },
@@ -279,7 +286,7 @@ describe('add_expense_attachment', () => {
     for (const input of cases) {
       const { impl, calls } = stub();
       const result = await gateway(impl).callTool('add_expense_attachment', { expenseId: 'E1', ...input });
-      expect(result.isError, input.fileName).toBe(true);
+      expect(result.isError, String(input.fileName)).toBe(true);
       expect(apiCalls(calls)).toEqual([]);
     }
   });
@@ -295,7 +302,8 @@ describe('add_expense_attachment', () => {
 
   it('takes no field that could change the vendor, the amounts, the payee or the approval', async () => {
     const { impl, calls } = stub();
-    for (const extra of [{ vendorId: 'V9' }, { amount: 100 }, { replaceMainAttachment: true }, { approve: true }]) {
+    const extras: GatewayJsonObject[] = [{ vendorId: 'V9' }, { amount: 100 }, { replaceMainAttachment: true }, { approve: true }];
+    for (const extra of extras) {
       const result = await gateway(impl).callTool('add_expense_attachment', { expenseId: 'E1', fileName: 'a.pdf', contentBase64: base64, ...extra });
       expect(result.isError).toBe(true);
     }
